@@ -48,6 +48,11 @@ there (see "Moving from my_map").
   definition that tells the game which rectangle of which of its entity textures to cut out
   (`unstitch`), registered through `register_texture_atlases`; a resource pack's mobs get their
   own faces.
+- **Other mods' mobs on the radar.** A mob type whose spawn category is `monster` counts as hostile
+  (red dot, "Radar hostile"), any other as an animal. A mod or data pack that wants something else
+  says so with an entity type tag, which wins: `data/world_atlas/tags/entity_type/hostile.json` or
+  `passive.json`, such as `{"values": ["somemod:angry_deer"]}`. It needs no dependency on World
+  Atlas. The tags are read when a world or dimension is entered.
 - **Waypoints.** Right-click the map or press J: the bubble asks for a name, the exact **X Y Z**
   (filled in; Tab moves between the fields, a field that is no number turns red and is not
   saved), a colour, an **icon**, and two switches: **Beam** (on) and **Temporary** (off). **J in

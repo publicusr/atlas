@@ -3,7 +3,7 @@
 //! what the server shows this client is known: nothing here sees through that.
 use std::collections::HashMap;
 
-use mod_api::{ClientHost, DrawContext, EntityTypeKey, Identifier, ItemKey, LevelRef};
+use mod_api::{ClientHost, DrawContext, EntityTypeKey, Identifier, ItemKey, LevelRef, MobCategory};
 
 use crate::gfx;
 use crate::{Config, State};
@@ -78,17 +78,52 @@ const THINGS: &[&str] = &[
     "command_block_minecart", "mannequin",
 ];
 
-/// What the entity type `id` (`minecraft:zombie`) is on the radar, if anything.
-pub fn classify(id: &str) -> Option<Class> {
+/// Entity type tags by which another mod, or a data pack, says what a mob is on the radar.
+pub const HOSTILE_TAG: &str = "world_atlas:hostile";
+pub const PASSIVE_TAG: &str = "world_atlas:passive";
+
+/// What the game itself tells of an entity type.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Traits {
+    /// In [`HOSTILE_TAG`].
+    pub tagged_hostile: bool,
+    /// In [`PASSIVE_TAG`].
+    pub tagged_passive: bool,
+    /// Of the spawn category `monster`.
+    pub monster: bool,
+}
+
+impl Traits {
+    fn read(host: &dyn ClientHost, kind: EntityTypeKey, id: &str) -> Self {
+        // By the registry entry: on a client `entity_type_in_tag` was false for every tag.
+        let entry = host.registry_entry("minecraft:entity_type", id);
+        let tagged = |tag| entry.as_ref().and_then(|entry| host.registry_entry_in_tag(entry, tag)) == Some(true);
+        Self {
+            tagged_hostile: tagged(HOSTILE_TAG),
+            tagged_passive: tagged(PASSIVE_TAG),
+            monster: kind.category(host) == Some(MobCategory::Monster),
+        }
+    }
+}
+
+/// What the entity type `id` (`minecraft:zombie`) is on the radar, if anything. A tag decides
+/// first, then the lists above, then the type's category, which knows other mods' monsters.
+pub fn classify(id: &str, traits: Traits) -> Option<Class> {
     let path = id.rsplit(':').next().unwrap_or(id);
     if path == "player" {
         Some(Class::Player)
     } else if path == "item" {
         Some(Class::Item)
+    } else if traits.tagged_hostile {
+        Some(Class::Hostile)
+    } else if traits.tagged_passive {
+        Some(Class::Passive)
     } else if HOSTILE.contains(&path) {
         Some(Class::Hostile)
     } else if THINGS.contains(&path) || path.ends_with("_boat") || path.ends_with("_raft") {
         None
+    } else if traits.monster {
+        Some(Class::Hostile)
     } else {
         Some(Class::Passive)
     }
@@ -126,6 +161,8 @@ impl Radar {
     pub fn clear(&mut self) {
         self.blips.clear();
         self.last.clear();
+        // The next world may have other tags.
+        self.kinds.clear();
     }
 
     /// Reads the entities around `pos`.
@@ -165,7 +202,7 @@ impl Radar {
                 let id = kind.id(host);
                 // Vanilla's mobs have a face; a killer rabbit is a rabbit to the game.
                 let face = id.strip_prefix("minecraft:").and_then(crate::faces::index);
-                (classify(&id), pretty(&id), face)
+                (classify(&id, Traits::read(host, kind, &id)), pretty(&id), face)
             });
             let (Some(class), face) = (*class, *face) else { continue };
             let mut icon = None;
@@ -336,14 +373,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn other_mods_mobs_are_told_apart() {
+        let monster = Traits { monster: true, ..Traits::default() };
+        let hostile = Traits { tagged_hostile: true, ..Traits::default() };
+        let passive = Traits { tagged_passive: true, monster: true, ..Traits::default() };
+        assert_eq!(classify("somemod:ghoul", monster), Some(Class::Hostile));
+        assert_eq!(classify("somemod:angry_deer", hostile), Some(Class::Hostile));
+        assert_eq!(classify("somemod:tame_ghoul", passive), Some(Class::Passive), "a tag is over the category");
+        assert_eq!(classify("minecraft:arrow", monster), None, "a thing stays off the radar");
+    }
+
+    #[test]
     fn kinds_fall_into_their_classes() {
-        assert_eq!(classify("minecraft:zombie"), Some(Class::Hostile));
-        assert_eq!(classify("minecraft:cow"), Some(Class::Passive));
-        assert_eq!(classify("minecraft:player"), Some(Class::Player));
-        assert_eq!(classify("minecraft:item"), Some(Class::Item));
-        assert_eq!(classify("minecraft:arrow"), None);
-        assert_eq!(classify("minecraft:oak_boat"), None);
-        assert_eq!(classify("somemod:deer"), Some(Class::Passive));
+        assert_eq!(classify("minecraft:zombie", Traits::default()), Some(Class::Hostile));
+        assert_eq!(classify("minecraft:cow", Traits::default()), Some(Class::Passive));
+        assert_eq!(classify("minecraft:player", Traits::default()), Some(Class::Player));
+        assert_eq!(classify("minecraft:item", Traits::default()), Some(Class::Item));
+        assert_eq!(classify("minecraft:arrow", Traits::default()), None);
+        assert_eq!(classify("minecraft:oak_boat", Traits::default()), None);
+        assert_eq!(classify("somemod:deer", Traits::default()), Some(Class::Passive));
         assert_eq!(pretty("minecraft:zombie_villager"), "Zombie Villager");
         assert_eq!(item_guess("Leaf Litter").as_deref(), Some("minecraft:leaf_litter"));
         assert_eq!(item_guess("Bottle o' Enchanting").as_deref(), Some("minecraft:bottle_o_enchanting"));
